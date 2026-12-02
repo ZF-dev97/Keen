@@ -91,12 +91,76 @@ function asQuestionList(value) {
   return [];
 }
 
+// ---------- question bank ----------
+// exercises/bank.json holds a large pool per category. Every day takes
+// the next 5 questions from a fixed shuffled order, so everyone sees the
+// same questions on the same day and nothing repeats until the whole pool
+// has been used (about 20 days with 100 questions). Adding questions to
+// the bank simply makes the cycle longer.
+
+function seedFrom(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0;
+  return h;
+}
+
+function seededRandom(seed) {
+  let s = seed | 0;
+  return function () {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function dayNumber(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+}
+
+function pickFromBank(pool, categoryKey, dateStr) {
+  const n = Array.isArray(pool) ? pool.length : 0;
+  if (n < QUESTIONS_PER_CATEGORY) return null;
+  // One fixed shuffled order per category; each day reads the next 5,
+  // wrapping round at the end. A question can't come back until the
+  // whole pool has been worked through.
+  const order = pool.map((_, i) => i);
+  const rand = seededRandom(seedFrom(`keen-bank:${categoryKey}`));
+  for (let i = n - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  const start = (dayNumber(dateStr) * QUESTIONS_PER_CATEGORY) % n;
+  const picks = [];
+  for (let k = 0; k < QUESTIONS_PER_CATEGORY; k++) picks.push(pool[order[(start + k) % n]]);
+  return picks;
+}
+
+async function loadFromBank(dateStr) {
+  const res = await fetch('exercises/bank.json');
+  if (!res.ok) return null;
+  const bank = await res.json();
+  const out = {};
+  for (const key of ['literacy', 'verbal', 'critical']) {
+    out[key] = pickFromBank(bank[key], key, dateStr);
+    if (!out[key]) return null;
+  }
+  return out;
+}
+
+// A dated file (exercises/YYYY-MM-DD.json) still takes priority if one
+// exists, so a hand-made set can override a day. Otherwise the bank is
+// used, and fallback.json is the last resort if the bank can't load.
 async function loadTodayData(dateStr) {
   let raw = null;
   try {
     const res = await fetch(`exercises/${dateStr}.json`, { cache: 'no-store' });
     if (res.ok) raw = await res.json();
-  } catch { /* fall through to fallback */ }
+  } catch { /* fall through to the bank */ }
+  if (!raw) {
+    try { raw = await loadFromBank(dateStr); } catch { /* fall through to fallback */ }
+  }
   if (!raw) {
     const res = await fetch('exercises/fallback.json');
     raw = await res.json();
